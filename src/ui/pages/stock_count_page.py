@@ -61,7 +61,7 @@ def format_num(val: float) -> str:
     """Sayıyı 1.250,50 formatında gösterir"""
     if val is None:
         val = 0.0
-    return f"{float(val):,.2f}".replace(',', 'X').replace('.', ',').replace('X', '.')
+    return f"{float(val):,.4f}".replace(',', 'X').replace('.', ',').replace('X', '.')
 
 
 def format_currency(val: float) -> str:
@@ -250,29 +250,29 @@ class AddStockCountItemDialog(QDialog):
         # 3. Ay Başı Stok
         form_grid.addWidget(QLabel("Ay Başı / Sabah Stok:"), 3, 0)
         self.open_spin = QDoubleSpinBox()
-        self.open_spin.setRange(0, 9999999.99)
-        self.open_spin.setDecimals(2)
+        self.open_spin.setRange(0, 9999999.9999)
+        self.open_spin.setDecimals(4)
         form_grid.addWidget(self.open_spin, 3, 1)
 
         # 4. Gelen (Giren)
         form_grid.addWidget(QLabel("Gelen (İmalat + Pişirim):"), 4, 0)
         self.in_spin = QDoubleSpinBox()
-        self.in_spin.setRange(0, 9999999.99)
-        self.in_spin.setDecimals(2)
+        self.in_spin.setRange(0, 9999999.9999)
+        self.in_spin.setDecimals(4)
         form_grid.addWidget(self.in_spin, 4, 1)
 
         # 5. Fiziksel Sayım (Kalan)
         form_grid.addWidget(QLabel("Fiziksel Sayım (Kalan):"), 5, 0)
         self.phys_spin = QDoubleSpinBox()
-        self.phys_spin.setRange(0, 9999999.99)
-        self.phys_spin.setDecimals(2)
+        self.phys_spin.setRange(0, 9999999.9999)
+        self.phys_spin.setDecimals(4)
         form_grid.addWidget(self.phys_spin, 5, 1)
 
         # 6. Fire ve Zayiat
         form_grid.addWidget(QLabel("🔥 Fire ve Zayiat:"), 6, 0)
         self.waste_spin = QDoubleSpinBox()
-        self.waste_spin.setRange(0, 9999999.99)
-        self.waste_spin.setDecimals(2)
+        self.waste_spin.setRange(0, 9999999.9999)
+        self.waste_spin.setDecimals(4)
         form_grid.addWidget(self.waste_spin, 6, 1)
 
         # 7. Birim Maliyet (TL)
@@ -568,8 +568,8 @@ class AddStockMovementDialog(QDialog):
 
         form_grid.addWidget(QLabel("Miktar:"), 4, 0)
         self.qty_spin = QDoubleSpinBox()
-        self.qty_spin.setRange(0.01, 9999999.99)
-        self.qty_spin.setDecimals(2)
+        self.qty_spin.setRange(0.0001, 9999999.9999)
+        self.qty_spin.setDecimals(4)
         self.qty_spin.setValue(1.0)
         form_grid.addWidget(self.qty_spin, 4, 1)
 

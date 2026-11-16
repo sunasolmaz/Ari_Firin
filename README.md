@@ -87,7 +87,7 @@ Ari_Firin/
 |-- ari_firin.spec              # PyInstaller derleme konfigürasyonu
 |-- build_app.py                # Windows PE derleme aracı
 |-- setup.iss                   # Inno Setup 6 kurulum paketi betiği
-|-- version.txt                 # Üretim sürüm bilgisi (1.0.5)
+|-- version.txt                 # Üretim sürüm bilgisi (1.0.6)
 |-- config.example.json         # Yapılandırma şablonu (şifresiz/güvenli)
 |-- .env.example                # Çevre değişkenleri şablonu
 |-- requirements.txt            # Python kütüphane bağımlılıkları
@@ -177,7 +177,7 @@ pip install -r requirements.txt
    DB_NAME=accounting_db
    DB_USER=postgres
    DB_PASSWORD=veritabani_parolaniz
-   APP_VERSION=1.0.5
+   APP_VERSION=1.0.6
    ```
 
 ### 7.4. Uygulamayı Başlatma
@@ -206,7 +206,7 @@ Inno Setup 6 derleyicisi ile:
 ```powershell
 iscc setup.iss
 ```
-Masaüstü simgesi, başlat menüsü girdileri ve kaldırma aracı içeren tek kurulum paketi (`dist/AriFirin_Setup_v1.0.5.exe`) oluşturulur.
+Masaüstü simgesi, başlat menüsü girdileri ve kaldırma aracı içeren tek kurulum paketi (`dist/AriFirin_Setup_v1.0.6.exe`) oluşturulur.
 
 ## 9. Güvenlik Politikası (Security Policy)
 - Bu depoda yer alan konfigürasyon dosyaları gerçek kimlik bilgileri, IP adresleri ve API parolalarından arındırılmıştır.

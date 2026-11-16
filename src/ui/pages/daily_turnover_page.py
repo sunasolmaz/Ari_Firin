@@ -310,8 +310,8 @@ class DailyTurnoverPage(QWidget):
         layout.addWidget(amt_lbl)
 
         self.amount_spin = QDoubleSpinBox()
-        self.amount_spin.setRange(0.01, 999999999999.99)
-        self.amount_spin.setDecimals(2)
+        self.amount_spin.setRange(0, 999999999999.9999)
+        self.amount_spin.setDecimals(4)
         self.amount_spin.setSingleStep(50.0)
         self.amount_spin.setSuffix(" ₺")
         self.amount_spin.setMinimumHeight(38)
