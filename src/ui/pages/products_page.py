@@ -69,7 +69,7 @@ class QuickStockAdjustDialog(QDialog):
         layout.addWidget(QLabel("Yeni Güncel Stok Miktarı:"))
         self.stock_spin = QDoubleSpinBox()
         self.stock_spin.setRange(0, 999999999.999)
-        self.stock_spin.setDecimals(2)
+        self.stock_spin.setDecimals(4)
         self.stock_spin.setValue(float(current_stock))
         self.stock_spin.setSuffix(f" {unit}")
         layout.addWidget(self.stock_spin)
@@ -915,7 +915,7 @@ class ProductsPage(QWidget):
                 self.table.setItem(i, 4, price_item)
 
                 # Col 5: Bugün Gelen 🚚 (Adım 2)
-                inc_str = f"+{inc_qty:g} {unit_str}" if inc_qty > 0 else "-"
+                inc_str = f"+{inc_qty:.4f} {unit_str}" if inc_qty > 0 else "-"
                 inc_item = QTableWidgetItem(inc_str)
                 inc_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if inc_qty > 0:
@@ -926,7 +926,7 @@ class ProductsPage(QWidget):
                 self.table.setItem(i, 5, inc_item)
 
                 # Col 6: Bugün Satılan 🧾 (Adım 2)
-                sold_str = f"-{sold_qty:g} {unit_str}" if sold_qty > 0 else "-"
+                sold_str = f"-{sold_qty:.4f} {unit_str}" if sold_qty > 0 else "-"
                 sold_item = QTableWidgetItem(sold_str)
                 sold_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if sold_qty > 0:
@@ -937,7 +937,7 @@ class ProductsPage(QWidget):
                 self.table.setItem(i, 6, sold_item)
 
                 # Col 7: Kalan Canlı Stok 📦 (Adım 2)
-                stock_item = QTableWidgetItem(f"{stock:g} {unit_str}")
+                stock_item = QTableWidgetItem(f"{stock:.4f} {unit_str}")
                 stock_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 stock_item.setFont(QFont("Segoe UI", 10, QFont.Bold))
                 if stock <= 0:
@@ -949,7 +949,7 @@ class ProductsPage(QWidget):
                 self.table.setItem(i, 7, stock_item)
 
                 # Col 8: Kritik Eşik
-                crit_item = QTableWidgetItem(f"{critical:g} {unit_str}")
+                crit_item = QTableWidgetItem(f"{critical:.4f} {unit_str}")
                 crit_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 self.table.setItem(i, 8, crit_item)
 
@@ -1002,7 +1002,7 @@ class ProductsPage(QWidget):
             if c1: c1.setText(f"{len(all_prods or []):,} Çeşit")
 
             c2 = self.kpi_total_stock.findChild(QLabel, "cardVal")
-            if c2: c2.setText(f"{total_stock_qty:,.0f} Adet")
+            if c2: c2.setText(f"{total_stock_qty:,.4f} Adet")
 
             c4 = self.kpi_critical_stock.findChild(QLabel, "cardVal")
             if c4: c4.setText(f"{critical_prod_count:,} Ürün")
@@ -1016,7 +1016,7 @@ class ProductsPage(QWidget):
             """, (self.branch_id, today_str))
             today_qty = float(today_incoming.get('total_qty', 0)) if today_incoming else 0.0
             c3 = self.kpi_incoming_today.findChild(QLabel, "cardVal")
-            if c3: c3.setText(f"{today_qty:,.0f} Adet")
+            if c3: c3.setText(f"{today_qty:,.4f} Adet")
 
         except Exception as e:
             logger.error(f"Şube ürünleri yükleme hatası: {e}")
@@ -1060,7 +1060,7 @@ class ProductsPage(QWidget):
                 qty = float(s.get('quantity') or 0)
                 tot_qty += qty
                 unit = s.get('unit') or 'Adet'
-                qty_item = QTableWidgetItem(f"{qty:g} {unit}")
+                qty_item = QTableWidgetItem(f"{qty:.4f} {unit}")
                 qty_item.setForeground(QColor(AppStyles.GREEN))
                 self.prod_table.setItem(i, 3, qty_item)
 
@@ -1083,7 +1083,7 @@ class ProductsPage(QWidget):
             if c1: c1.setText(f"{len(shipments)} Sefer")
 
             c2 = self.kpi_prod_total_qty.findChild(QLabel, "cardVal")
-            if c2: c2.setText(f"{tot_qty:,.0f} Adet")
+            if c2: c2.setText(f"{tot_qty:,.4f} Adet")
 
             c3 = self.kpi_prod_total_amt.findChild(QLabel, "cardVal")
             if c3: c3.setText(f"{tot_amt:,.2f} ₺")
@@ -1140,7 +1140,7 @@ class ProductsPage(QWidget):
 
                 qty = float(d.get('quantity') or 0)
                 unit = d.get('unit') or 'Adet'
-                qty_item = QTableWidgetItem(f"{qty:g} {unit}")
+                qty_item = QTableWidgetItem(f"{qty:.4f} {unit}")
                 qty_item.setForeground(QColor(AppStyles.CYAN))
                 self.wh_table.setItem(i, 4, qty_item)
 
@@ -1305,7 +1305,7 @@ class ProductDialog(QDialog):
         form.addWidget(QLabel("Stok Miktarı"), row, 0)
         self.stock_input = QDoubleSpinBox()
         self.stock_input.setRange(0, 999999999.999)
-        self.stock_input.setDecimals(2)
+        self.stock_input.setDecimals(4)
         form.addWidget(self.stock_input, row, 1)
 
         row += 1
@@ -1313,7 +1313,7 @@ class ProductDialog(QDialog):
         self.critical_input = QDoubleSpinBox()
         self.critical_input.setRange(1, 999999999.999)
         self.critical_input.setValue(5)
-        self.critical_input.setDecimals(2)
+        self.critical_input.setDecimals(4)
         form.addWidget(self.critical_input, row, 1)
 
         row += 1

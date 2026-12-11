@@ -14,13 +14,14 @@ import threading
 import subprocess
 import requests
 from typing import Optional, Dict
+from urllib.parse import urlparse
 
 from PyQt5.QtWidgets import QMessageBox, QProgressDialog, QApplication
 from PyQt5.QtCore import Qt, QTimer, QObject, pyqtSignal
 
 from ..core.config import config
 from ..core.logger import logger
-from ..core.version import APP_VERSION
+from ..core.version import APP_VERSION, get_version
 
 
 def parse_version(v_str: str) -> tuple:
@@ -90,37 +91,64 @@ class UpdaterService:
         """Sunucudaki yeni sürümü arka plan iş parçacığında kontrol eder"""
         def _worker():
             try:
-                version_url = config.get("update.url", "")
-                download_url = config.get("update.download_url", "")
+                # Güncel sürümü dinamik olarak yeniden oku
+                self.current_version = get_version()
 
-                if not version_url:
-                    logger.warning("⚠️ update.url tanımlı değil")
+                # 1. Öncelikli olarak merkezi REST API endpoint'ini sorgula (:8000)
+                api_url = f"{self.server_url}/api/v1/projects/{self.project_id}/version"
+                latest_ver = None
+                download_url = None
+                notes = "Hata düzeltmeleri ve performans iyileştirmeleri."
+                force = False
+
+                try:
+                    r = requests.get(api_url, timeout=5)
+                    if r.status_code == 200:
+                        data = r.json()
+                        latest_ver = str(data.get("latest_version", "")).strip()
+                        raw_dl = data.get("download_url", "")
+                        if raw_dl.startswith("http"):
+                            download_url = raw_dl
+                        else:
+                            download_url = f"{self.server_url}{raw_dl}"
+                        notes = data.get("release_notes", notes)
+                        force = bool(data.get("force_update", False))
+                except Exception as api_err:
+                    logger.debug(f"Merkezi API'den sürüm çekilemedi, alternatif deneniyor: {api_err}")
+
+                # 2. Eğer API'den alınamadıysa config.json içindeki url alanına bak
+                if not latest_ver:
+                    version_url = config.get("update.url", "")
+                    if version_url:
+                        r = requests.get(version_url, timeout=5)
+                        if r.status_code == 200:
+                            latest_ver = r.text.strip()
+                            download_url = config.get("update.download_url", "")
+                            if download_url and re.search(r'v\d+\.\d+\.\d+', download_url):
+                                download_url = re.sub(r'v\d+\.\d+\.\d+', f'v{latest_ver}', download_url)
+                            elif not download_url:
+                                base_url = version_url.rsplit('/', 1)[0]
+                                download_url = f"{base_url}/AriFirin_v{latest_ver}.zip"
+
+                if not latest_ver:
+                    logger.warning("⚠️ Sunucudan sürüm bilgisi alınamadı.")
+                    if not silent:
+                        self.bridge.download_failed.emit("Sunucudan sürüm bilgisi alınamadı.")
                     return
 
-                r = requests.get(version_url, timeout=5)
-                if r.status_code == 200:
-                    latest_ver = r.text.strip()
-                    notes = "Hata düzeltmeleri ve performans iyileştirmeleri."
-                    force = False
+                logger.info(f"🔍 Sunucu sürüm kontrolü: Sunucu=v{latest_ver}, Mevcut=v{self.current_version}")
 
-                    logger.info(f"🔍 Sunucu sürüm kontrolü: Sunucu=v{latest_ver}, Mevcut=v{self.current_version}")
-
-                    if parse_version(latest_ver) > parse_version(self.current_version):
-                        import re
-                        if download_url and re.search(r'v\d+\.\d+\.\d+', download_url):
-                            download_url = re.sub(r'v\d+\.\d+\.\d+', f'v{latest_ver}', download_url)
-                        elif not download_url and version_url:
-                            base_url = version_url.rsplit('/', 1)[0]
-                            download_url = f"{base_url}/AriFirin_v{latest_ver}.zip"
-
-                        self.latest_update_info = {
-                            "version": latest_ver,
-                            "download_url": download_url,
-                            "notes": notes,
-                            "force": force
-                        }
-                        self.bridge.update_found.emit(latest_ver, download_url, notes, force)
-                    elif not silent:
+                if parse_version(latest_ver) > parse_version(self.current_version):
+                    self.latest_update_info = {
+                        "version": latest_ver,
+                        "download_url": download_url,
+                        "notes": notes,
+                        "force": force
+                    }
+                    self.bridge.update_found.emit(latest_ver, download_url, notes, force)
+                else:
+                    logger.info(f"✅ Uygulama zaten güncel (Mevcut: v{self.current_version}, Sunucu: v{latest_ver})")
+                    if not silent:
                         self.bridge.up_to_date.emit()
             except Exception as e:
                 logger.warning(f"⚠️ Güncelleme kontrolü yapılamadı: {e}")
@@ -188,14 +216,44 @@ class UpdaterService:
         """Public API: Kullanıcı arayüzünden çağrılabilir indirme başlatıcı."""
         return self._download_and_install(download_url, version)
 
+    def _is_trusted_download_url(self, download_url: str) -> bool:
+        """İndirme adresinin yalnızca güvenilir güncelleme sunucusuna ait olduğunu doğrular."""
+        try:
+            parsed = urlparse(download_url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                return False
+            allowed_hosts = set()
+            for cfg_url in (
+                self.server_url,
+                config.get("update.url", ""),
+                config.get("update.download_url", ""),
+                config.get("update.cloud_hub_url", ""),
+            ):
+                if cfg_url:
+                    h = urlparse(cfg_url).hostname
+                    if h:
+                        allowed_hosts.add(h.lower())
+            return parsed.hostname.lower() in allowed_hosts
+        except Exception:
+            return False
+
     def _download_and_install(self, download_url: str, new_version: str):
         """Kurulum dosyasını indirir"""
         if not download_url.startswith("http"):
-            download_url = f"{self.server_url}{download_url}"
+            download_url = f"{self.server_url}/{download_url.lstrip('/')}"
 
-        temp_dir = tempfile.gettempdir()
+        if not self._is_trusted_download_url(download_url):
+            logger.warning(f"🚨 Güvensiz güncelleme indirme URL'si engellendi: {download_url}")
+            self.bridge.download_failed.emit("Güvenlik ihlali: Güncelleme adresi tanımlı sunucu ile eşleşmiyor!")
+            return
+
+        temp_dir = os.path.abspath(tempfile.gettempdir())
+        safe_version = re.sub(r'[^0-9A-Za-z._-]', '', str(new_version)).strip(".") or "latest"
         ext = ".zip" if ".zip" in download_url.lower() else ".exe"
-        installer_path = os.path.join(temp_dir, f"Ari_Firin_Update_v{new_version}{ext}")
+        installer_path = os.path.abspath(os.path.join(temp_dir, f"Ari_Firin_Update_v{safe_version}{ext}"))
+        if not installer_path.startswith(temp_dir + os.sep):
+            self.bridge.download_failed.emit("Geçersiz indirme dosya yolu!")
+            return
 
         active_win = QApplication.activeWindow()
         self._progress_dialog = QProgressDialog(
@@ -363,6 +421,10 @@ class UpdaterService:
                         except Exception as ve:
                             logger.warning(f"version.txt yazilamadi: {ve}")
 
+                for p_chk in (installer_path, new_exe_dir, current_exe, current_exe_dir):
+                    if any(ch in str(p_chk) for ch in ('"', '\n', '\r', '&', '|', '^', '>','<')):
+                        raise ValueError("Güvenlik ihlali: Güncelleme dosya yolunda geçersiz karakter tespit edildi.")
+
                 bat_path = os.path.join(tempfile.gettempdir(), "ari_firin_updater.bat")
                 log_path = os.path.join(tempfile.gettempdir(), "ari_firin_update.log")
 
@@ -378,37 +440,32 @@ set "TARGET_DIR={current_exe_dir}"
 
 echo Bekleniyor: Eski uygulama kapanana kadar... >> "{log_path}"
 
-set retry=0
-
-:waitloop
-ping 127.0.0.1 -n 2 > nul
-tasklist /FI "IMAGENAME eq {os.path.basename(current_exe)}" 2>NUL | find /I "{os.path.basename(current_exe)}" >NUL
-if not errorlevel 1 (
-    set /a retry+=1
-    if %retry% LSS 10 (
-        goto waitloop
-    )
-    taskkill /F /IM "{os.path.basename(current_exe)}" >nul 2>&1
-)
+timeout /t 2 /nobreak >nul 2>&1
+taskkill /F /T /IM "{os.path.basename(current_exe)}" >nul 2>&1
+timeout /t 1 /nobreak >nul 2>&1
 
 echo Uygulama kapandi, dosyalar kopyalaniyor... >> "{log_path}"
 
 if exist "{current_exe_dir}\\_internal" (
-    if exist "{current_exe_dir}\\_internal_old" rmdir /S /Q "{current_exe_dir}\\_internal_old"
+    if exist "{current_exe_dir}\\_internal_old" rmdir /S /Q "{current_exe_dir}\\_internal_old" >nul 2>&1
     move /Y "{current_exe_dir}\\_internal" "{current_exe_dir}\\_internal_old" >nul 2>&1
 )
 
-xcopy /E /Y /I /R /H "{new_exe_dir}\\*" "{current_exe_dir}\\" >> "{log_path}" 2>&1
+robocopy "{new_exe_dir}" "{current_exe_dir}" /E /NP /R:2 /W:1 >> "{log_path}" 2>&1
+if errorlevel 8 (
+    xcopy /E /Y /I /R /H "{new_exe_dir}\\*" "{current_exe_dir}\\" >> "{log_path}" 2>&1
+)
 
 if exist "{current_exe_dir}\\_internal" (
     echo Guncelleme basarili! >> "{log_path}"
-    if exist "{current_exe_dir}\\_internal_old" rmdir /S /Q "{current_exe_dir}\\_internal_old"
+    if exist "{current_exe_dir}\\_internal_old" rmdir /S /Q "{current_exe_dir}\\_internal_old" >nul 2>&1
 ) else (
     echo HATA: _internal kopyalanamadi! Geri aliniyor... >> "{log_path}"
     if exist "{current_exe_dir}\\_internal_old" move /Y "{current_exe_dir}\\_internal_old" "{current_exe_dir}\\_internal" >nul 2>&1
 )
 
 echo Uygulama yeniden baslatiliyor... >> "{log_path}"
+timeout /t 1 /nobreak >nul 2>&1
 start "" "{current_exe}"
 
 (goto) 2>nul & del "%~f0"
@@ -418,8 +475,8 @@ start "" "{current_exe}"
                     f.write(bat_content)
 
                 subprocess.Popen(
-                    [bat_path],
-                    shell=True,
+                    ["cmd.exe", "/c", bat_path],
+                    shell=False,
                     creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, 'CREATE_NO_WINDOW') else 0
                 )
 

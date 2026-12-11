@@ -114,5 +114,17 @@ class Branch:
 
         return stats if stats else {}
 
+    @staticmethod
+    def is_orion_name(name: Optional[str]) -> bool:
+        """Şube adının Orion şubesine ait olup olmadığını Türkçe karakter uyumlu kontrol eder."""
+        if not name:
+            return False
+        normalized = str(name).replace("İ", "i").replace("I", "i").casefold()
+        return "orion" in normalized
+
+    def is_orion(self) -> bool:
+        """Bu şubenin Orion perakende şubesi olup olmadığını döndürür."""
+        return (self.branch_type or "").lower() != "bakery" and self.is_orion_name(self.name)
+
     def __str__(self):
         return self.name

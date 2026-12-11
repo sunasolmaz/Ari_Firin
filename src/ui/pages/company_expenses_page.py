@@ -17,6 +17,8 @@ harcamalarını yönetir.
 5. Tüm buton ve tablo kolonlarının diğer modüllerle (Faturalar, Depo, vb.) tam uyumu.
 """
 
+import html
+import re
 from typing import Optional, Dict, List, Tuple
 from datetime import datetime, date, timedelta
 from decimal import Decimal
@@ -33,10 +35,38 @@ from PyQt5.QtCore import Qt, QDate
 from PyQt5.QtGui import QColor, QFont
 
 from ...models.user import User
+from ...models.branch import Branch
 from ...core.database import db
 from ...core.logger import logger
 from ...services.company_expense_service import company_expense_service
 from ..styles import AppStyles
+
+
+def _safe_html(value: object) -> str:
+    """Kullanıcı girdilerini Qt zengin metin (HTML) enjeksiyonuna karşı kaçışlar."""
+    return html.escape(str(value or ""))
+
+
+def _sanitize_excel_cell(value: object) -> object:
+    """Excel dışa aktarımında formül enjeksiyonunu (DDE / CSV Injection) engeller."""
+    if not isinstance(value, str):
+        return value
+    stripped = value.lstrip()
+    if not stripped:
+        return value
+    if stripped[0] in ("=", "+", "@", "\t", "\r"):
+        return f"'{value}"
+    if stripped[0] == "-" and len(stripped) > 1:
+        num_candidate = stripped[1:].replace(".", "", 1).replace(",", "", 1)
+        if not num_candidate.isdigit():
+            return f"'{value}"
+    return value
+
+
+def _safe_filename_part(value: object) -> str:
+    """Dosya adı bileşenindeki geçersiz veya yol değiştirici karakterleri temizler."""
+    cleaned = re.sub(r'[\\/:*?"<>|\s]+|\.\.+', '_', str(value or "Kayit")).strip("._")
+    return cleaned[:60] or "Kayit"
 
 
 # ==================== STANDART STİLLER (DİĞER TABLOLARLA BİREBİR AYNI) ====================
@@ -114,10 +144,11 @@ class ExpenseDetailDialog(QDialog):
     tüm detaylarını gösteren açılır pencere
     """
 
-    def __init__(self, user: User, expense: Dict, parent=None):
+    def __init__(self, user: User, expense: Dict, branch_id: Optional[int] = None, parent=None):
         super().__init__(parent)
         self.user = user
         self.expense = expense
+        self.branch_id = branch_id
         self.is_deleted = False
         self.is_updated = False
 
@@ -171,6 +202,7 @@ class ExpenseDetailDialog(QDialog):
 
         dest_text = self.expense.get('location_destination') or "Belirtilmemiş / Özel Harcama"
         loc_val = QLabel(f"📍 {dest_text}")
+        loc_val.setTextFormat(Qt.PlainText)
         loc_val.setWordWrap(True)
         loc_val.setStyleSheet(f"font-size: 14pt; font-weight: bold; color: {AppStyles.CYAN};")
         loc_lay.addWidget(loc_val)
@@ -192,7 +224,7 @@ class ExpenseDetailDialog(QDialog):
 
         # Kişi / Ortak
         grid.addWidget(self._make_label("👤 Kişi / Ortak:"), 0, 0)
-        p_val = QLabel(f"<b>{self.expense.get('person_name') or '-'}</b>")
+        p_val = QLabel(f"<b>{_safe_html(self.expense.get('person_name') or '-')}</b>")
         p_val.setStyleSheet(f"font-size: 10.5pt; color: {AppStyles.TEXT_PRIMARY};")
         grid.addWidget(p_val, 0, 1)
 
@@ -242,6 +274,7 @@ class ExpenseDetailDialog(QDialog):
 
         desc_content = self.expense.get('description') or "Herhangi bir açıklama girilmemiş."
         desc_text = QLabel(desc_content)
+        desc_text.setTextFormat(Qt.PlainText)
         desc_text.setWordWrap(True)
         desc_text.setStyleSheet(f"font-size: 9.5pt; color: {AppStyles.TEXT_PRIMARY}; line-height: 1.4; padding: 4px 0;")
         desc_lay.addWidget(desc_text)
@@ -249,6 +282,7 @@ class ExpenseDetailDialog(QDialog):
         creator = self.expense.get('created_by_name') or "Sistem"
         c_at = str(self.expense.get('created_at') or "")[:16]
         meta_lbl = QLabel(f"ℹ️ Kaydeden: {creator}  •  Kayıt Zamanı: {c_at}")
+        meta_lbl.setTextFormat(Qt.PlainText)
         meta_lbl.setStyleSheet(f"font-size: 8.5pt; color: {AppStyles.TEXT_MUTED}; margin-top: 4px;")
         desc_lay.addWidget(meta_lbl)
 
@@ -274,6 +308,8 @@ class ExpenseDetailDialog(QDialog):
             }}
             QPushButton:hover {{ background-color: #dc2626; }}
         """)
+        if not self.user or not self.user.has_permission('delete'):
+            del_btn.setVisible(False)
         btn_bar.addWidget(del_btn)
 
         edit_btn = QPushButton("✏️ Düzenle")
@@ -292,6 +328,8 @@ class ExpenseDetailDialog(QDialog):
             }}
             QPushButton:hover {{ opacity: 0.9; }}
         """)
+        if not self.user or not self.user.has_permission('edit'):
+            edit_btn.setVisible(False)
         btn_bar.addWidget(edit_btn)
 
         btn_bar.addStretch()
@@ -322,18 +360,24 @@ class ExpenseDetailDialog(QDialog):
         return lbl
 
     def edit_expense(self):
-        dlg = CompanyExpenseDialog(self.user, expense=self.expense, parent=self)
+        if not self.user or not self.user.has_permission('edit'):
+            QMessageBox.warning(self, "Yetkisiz İşlem", "Gider kaydı düzenleme yetkiniz bulunmamaktadır.")
+            return
+        dlg = CompanyExpenseDialog(self.user, expense=self.expense, branch_id=self.branch_id, parent=self)
         if dlg.exec_() == QDialog.Accepted:
             self.is_updated = True
-            updated = company_expense_service.get_expense(self.expense['id'])
+            updated = company_expense_service.get_expense(self.expense['id'], branch_id=self.branch_id)
             if updated:
                 self.expense = updated
                 self.accept()
 
     def delete_expense(self):
-        p_name = self.expense.get('person_name', 'Ortak')
+        if not self.user or not self.user.has_permission('delete'):
+            QMessageBox.warning(self, "Yetkisiz İşlem", "Gider kaydı silme yetkiniz bulunmamaktadır.")
+            return
+        p_name = _safe_html(self.expense.get('person_name', 'Ortak'))
         amt = float(self.expense.get('amount', 0.0))
-        dest = self.expense.get('location_destination') or 'Harcama'
+        dest = _safe_html(self.expense.get('location_destination') or 'Harcama')
 
         reply = QMessageBox.question(
             self,
@@ -345,7 +389,11 @@ class ExpenseDetailDialog(QDialog):
             QMessageBox.No
         )
         if reply == QMessageBox.Yes:
-            success, msg = company_expense_service.delete_expense(self.expense['id'], user_id=getattr(self.user, 'id', None))
+            success, msg = company_expense_service.delete_expense(
+                self.expense['id'],
+                user_id=getattr(self.user, 'id', None),
+                branch_id=self.branch_id,
+            )
             if success:
                 self.is_deleted = True
                 QMessageBox.information(self, "Başarılı", msg)
@@ -433,6 +481,8 @@ class PersonExpensesDialog(QDialog):
             }}
             QPushButton:hover {{ opacity: 0.9; }}
         """)
+        if not self.user or not self.user.has_permission('create'):
+            btn_add.setVisible(False)
         top_info.addWidget(btn_add)
         h_lay.addLayout(top_info)
 
@@ -579,8 +629,11 @@ class PersonExpensesDialog(QDialog):
         return card, v_lbl
 
     def load_data(self):
-        """Veritabanından bu kişinin tüm giderlerini çeker"""
-        self.expenses_data = company_expense_service.get_expenses_by_person(self.person_name)
+        """Veritabanından bu kişinin ilgili kapsamdaki tüm giderlerini çeker"""
+        self.expenses_data = company_expense_service.get_expenses_by_person(
+            self.person_name,
+            branch_id=self.branch_id,
+        )
         self.filter_expenses()
 
     def filter_expenses(self):
@@ -720,8 +773,10 @@ class PersonExpensesDialog(QDialog):
             btn_del.clicked.connect(lambda ch, e=exp: self.delete_single_expense(e))
 
             a_lay.addWidget(btn_view)
-            a_lay.addWidget(btn_edit)
-            a_lay.addWidget(btn_del)
+            if self.user and self.user.has_permission('edit'):
+                a_lay.addWidget(btn_edit)
+            if self.user and self.user.has_permission('delete'):
+                a_lay.addWidget(btn_del)
             self.table.setCellWidget(row, 7, act_w)
 
         # Üst KPI Kartlarını güncelle (Tüm kayıtlar üzerinden hesaplanır)
@@ -744,28 +799,38 @@ class PersonExpensesDialog(QDialog):
 
     def open_single_detail(self, exp: Dict):
         """Harcamanın nereye yapıldığını ve açıklamasını detaylı açar"""
-        dlg = ExpenseDetailDialog(self.user, exp, parent=self)
+        dlg = ExpenseDetailDialog(self.user, exp, branch_id=self.branch_id, parent=self)
         dlg.exec_()
         if dlg.is_deleted or dlg.is_updated:
             self.has_changes = True
             self.load_data()
 
     def edit_single_expense(self, exp: Dict):
+        if not self.user or not self.user.has_permission('edit'):
+            QMessageBox.warning(self, "Yetkisiz İşlem", "Gider kaydı düzenleme yetkiniz bulunmamaktadır.")
+            return
         dlg = CompanyExpenseDialog(self.user, expense=exp, branch_id=self.branch_id, parent=self)
         if dlg.exec_() == QDialog.Accepted:
             self.has_changes = True
             self.load_data()
 
     def delete_single_expense(self, exp: Dict):
+        if not self.user or not self.user.has_permission('delete'):
+            QMessageBox.warning(self, "Yetkisiz İşlem", "Gider kaydı silme yetkiniz bulunmamaktadır.")
+            return
         amt = float(exp.get('amount', 0.0))
-        dest = exp.get('location_destination') or 'Harcama'
+        dest = _safe_html(exp.get('location_destination') or 'Harcama')
         reply = QMessageBox.question(
             self, "Silme Onayı",
             f"<b>{amt:,.2f} ₺</b> tutarındaki bu harcamayı silmek istediğinize emin misiniz?<br><b>Yer:</b> {dest}",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No
         )
         if reply == QMessageBox.Yes:
-            success, msg = company_expense_service.delete_expense(exp['id'], user_id=getattr(self.user, 'id', None))
+            success, msg = company_expense_service.delete_expense(
+                exp['id'],
+                user_id=getattr(self.user, 'id', None),
+                branch_id=self.branch_id,
+            )
             if success:
                 self.has_changes = True
                 self.load_data()
@@ -774,6 +839,9 @@ class PersonExpensesDialog(QDialog):
 
     def add_new_for_person(self):
         """Kişi adı önceden doldurulmuş harcama dialogu açar - Yeni gider girilince listeye eklenir"""
+        if not self.user or not self.user.has_permission('create'):
+            QMessageBox.warning(self, "Yetkisiz İşlem", "Yeni gider ekleme yetkiniz bulunmamaktadır.")
+            return
         prefill = {'person_name': self.person_name}
         dlg = CompanyExpenseDialog(self.user, expense=prefill, branch_id=self.branch_id, parent=self)
         dlg.is_edit = False
@@ -787,24 +855,29 @@ class PersonExpensesDialog(QDialog):
     def export_person_to_excel(self):
         if not self.expenses_data:
             return
+        safe_person = _safe_filename_part(self.person_name)
         f_name, _ = QFileDialog.getSaveFileName(
-            self, "Excel Olarak Kaydet", f"{self.person_name}_Gider_Dokumu.xlsx", "Excel (*.xlsx)"
+            self, "Excel Olarak Kaydet", f"{safe_person}_Gider_Dokumu.xlsx", "Excel (*.xlsx)"
         )
         if f_name:
-            data = []
-            for e in self.expenses_data:
-                data.append({
-                    "Tarih": str(e.get('expense_date')),
-                    "Kişi / Ortak": self.person_name,
-                    "Tutar (₺)": float(e.get('amount') or 0.0),
-                    "Harcama Yeri": e.get('location_destination') or "",
-                    "Kategori": e.get('category') or "",
-                    "Ödeme Şekli": e.get('payment_method') or "",
-                    "Belge No": e.get('document_no') or "",
-                    "Açıklama": e.get('description') or ""
-                })
-            pd.DataFrame(data).to_excel(f_name, index=False)
-            QMessageBox.information(self, "Başarılı", f"Dosya kaydedildi:\n{f_name}")
+            try:
+                data = []
+                for e in self.expenses_data:
+                    data.append({
+                        "Tarih": str(e.get('expense_date')),
+                        "Kişi / Ortak": _sanitize_excel_cell(self.person_name),
+                        "Tutar (₺)": float(e.get('amount') or 0.0),
+                        "Harcama Yeri": _sanitize_excel_cell(e.get('location_destination') or ""),
+                        "Kategori": _sanitize_excel_cell(e.get('category') or ""),
+                        "Ödeme Şekli": _sanitize_excel_cell(e.get('payment_method') or ""),
+                        "Belge No": _sanitize_excel_cell(e.get('document_no') or ""),
+                        "Açıklama": _sanitize_excel_cell(e.get('description') or "")
+                    })
+                pd.DataFrame(data).to_excel(f_name, index=False)
+                QMessageBox.information(self, "Başarılı", f"Dosya kaydedildi:\n{f_name}")
+            except Exception as e:
+                logger.error(f"Excel aktarım hatası: {e}")
+                QMessageBox.critical(self, "Hata", f"Excel kaydedilirken hata oluştu:\n{str(e)}")
 
 
 # ==================== DİALOG 3: HARCAMA EKLE / DÜZENLE ====================
@@ -841,7 +914,12 @@ class CompanyExpenseDialog(QDialog):
         title.setStyleSheet(f"font-size: 15pt; font-weight: bold; color: {title_color};")
         layout.addWidget(title)
 
-        info_lbl = QLabel("ℹ️ Şube veya imalat işletme giderleri dışındaki şirket geneli ve ortak özel harcamaları buraya kaydedilir.")
+        info_text = (
+            "ℹ️ Bu şubeye ait şirket harcamaları ve ortak çekimleri genel merkezden bağımsız olarak buraya kaydedilir."
+            if self.branch_id is not None
+            else "ℹ️ Şube veya imalat işletme giderleri dışındaki şirket geneli ve ortak özel harcamaları buraya kaydedilir."
+        )
+        info_lbl = QLabel(info_text)
         info_lbl.setStyleSheet(f"color: {AppStyles.TEXT_SECONDARY}; font-size: 9pt;")
         layout.addWidget(info_lbl)
 
@@ -854,7 +932,7 @@ class CompanyExpenseDialog(QDialog):
         self.person_combo = QComboBox()
         self.person_combo.setEditable(True)
         self.person_combo.setPlaceholderText("Ortak veya harcama yapılan kişinin adı")
-        existing_persons = company_expense_service.get_distinct_persons()
+        existing_persons = company_expense_service.get_distinct_persons(branch_id=self.branch_id)
         for p in existing_persons:
             self.person_combo.addItem(p)
         if self.expense:
@@ -1001,6 +1079,11 @@ class CompanyExpenseDialog(QDialog):
         self.setLayout(layout)
 
     def save(self):
+        required_perm = 'edit' if self.is_edit else 'create'
+        if not self.user or not self.user.has_permission(required_perm):
+            QMessageBox.warning(self, "Yetkisiz İşlem", "Bu işlem için yetkiniz bulunmamaktadır!")
+            return
+
         person_name = self.person_combo.currentText().strip()
         if not person_name:
             QMessageBox.warning(self, "Eksik Bilgi", "Lütfen kişi / ortak adı alanını doldurun!")
@@ -1026,9 +1109,13 @@ class CompanyExpenseDialog(QDialog):
         user_id = getattr(self.user, 'id', None)
 
         if self.is_edit:
-            success, msg = company_expense_service.update_expense(self.expense['id'], data, user_id=user_id)
+            success, msg = company_expense_service.update_expense(
+                self.expense['id'], data, user_id=user_id, branch_id=self.branch_id
+            )
         else:
-            success, msg, _ = company_expense_service.add_expense(data, user_id=user_id)
+            success, msg, _ = company_expense_service.add_expense(
+                data, user_id=user_id, branch_id=self.branch_id
+            )
 
         if success:
             QMessageBox.information(self, "Başarılı", msg)
@@ -1049,6 +1136,31 @@ class CompanyExpensesPage(QWidget):
 
     def __init__(self, user: User, branch_id: Optional[int] = None, main_window=None):
         super().__init__()
+        if not user or not getattr(user, 'id', None):
+            raise PermissionError("Şirket giderleri ekranı için oturum doğrulaması gereklidir.")
+
+        if branch_id is None:
+            if not user.has_permission('view_central'):
+                logger.warning(
+                    f"🚨 YETKİSİZ GENEL MERKEZ GİDER ERİŞİMİ ENGELLENDİ: "
+                    f"Kullanıcı='{getattr(user, 'username', 'anon')}'"
+                )
+                raise PermissionError("Genel Merkez şirket giderlerine erişim yetkiniz bulunmamaktadır.")
+            self.branch_name = None
+        else:
+            if isinstance(branch_id, bool) or not isinstance(branch_id, int) or branch_id <= 0:
+                raise PermissionError("Geçersiz şube kimliği.")
+            branch = Branch.get_by_id(branch_id)
+            if not branch or not branch.is_active or not branch.is_orion():
+                logger.warning(
+                    f"🚨 YETKİSİZ ŞUBE GİDER MODÜLÜ ERİŞİMİ ENGELLENDİ: "
+                    f"Kullanıcı='{getattr(user, 'username', 'anon')}', ŞubeID={branch_id}"
+                )
+                raise PermissionError("Şirket & Ortak Giderleri yalnızca aktif Orion şubesi için kullanılabilir.")
+            if not user.has_permission('branch_switch') and getattr(user, 'branch_id', None) not in (None, branch_id):
+                raise PermissionError("Farklı bir şubenin şirket giderlerine erişim yetkiniz yok.")
+            self.branch_name = branch.name
+
         self.user = user
         self.branch_id = branch_id
         self.main_window = main_window
@@ -1128,11 +1240,18 @@ class CompanyExpensesPage(QWidget):
 
         left = QVBoxLayout()
         left.setSpacing(2)
-        title = QLabel("💼 Genel Şirket & Ortak Giderleri")
+        if self.branch_name:
+            title_txt = f"💼 {self.branch_name} - Şirket & Ortak Giderleri"
+            sub_txt = f"{self.branch_name} ortak harcamaları, özel çekimler ve şubeye özel şirket giderleri takibi"
+        else:
+            title_txt = "💼 Genel Şirket & Ortak Giderleri"
+            sub_txt = "Şube ve imalat dışındaki ortak çekimleri, özel harcamalar ve şirket geneli masraf takibi"
+
+        title = QLabel(title_txt)
         title.setStyleSheet(f"font-size: 18pt; font-weight: bold; color: {AppStyles.TEXT_PRIMARY};")
         left.addWidget(title)
 
-        subtitle = QLabel("Şube ve imalat dışındaki ortak çekimleri, özel harcamalar ve şirket geneli masraf takibi")
+        subtitle = QLabel(sub_txt)
         subtitle.setStyleSheet(f"font-size: 9.5pt; color: {AppStyles.TEXT_SECONDARY};")
         left.addWidget(subtitle)
         layout.addLayout(left)
@@ -1195,6 +1314,8 @@ class CompanyExpensesPage(QWidget):
             }}
             QPushButton:hover {{ background-color: #059669; }}
         """)
+        if not self.user or not self.user.has_permission('create'):
+            add_btn.setVisible(False)
         btn_box.addWidget(add_btn)
 
         layout.addLayout(btn_box)
@@ -1210,7 +1331,11 @@ class CompanyExpensesPage(QWidget):
 
         start = self.start_date.date().toString("yyyy-MM-dd")
         end = self.end_date.date().toString("yyyy-MM-dd")
-        stats = company_expense_service.get_summary_stats(start_date=start, end_date=end)
+        stats = company_expense_service.get_summary_stats(
+            start_date=start,
+            end_date=end,
+            branch_id=self.branch_id,
+        )
 
         tot_amt = stats.get('total_amount', 0.0)
         p_draw = stats.get('partner_drawings', 0.0)
@@ -1595,7 +1720,7 @@ class CompanyExpensesPage(QWidget):
         self.person_filter.blockSignals(True)
         self.person_filter.clear()
         self.person_filter.addItem("Tüm Kişiler", "Tümü")
-        persons = company_expense_service.get_distinct_persons()
+        persons = company_expense_service.get_distinct_persons(branch_id=self.branch_id)
         for p in persons:
             self.person_filter.addItem(f"👤 {p}", p)
         idx = self.person_filter.findData(current)
@@ -1616,7 +1741,8 @@ class CompanyExpensesPage(QWidget):
         self.persons_cache = company_expense_service.get_persons_summary(
             start_date=start,
             end_date=end,
-            search=search
+            search=search,
+            branch_id=self.branch_id,
         )
 
         self.person_table.setRowCount(len(self.persons_cache))
@@ -1709,7 +1835,8 @@ class CompanyExpensesPage(QWidget):
             btn_quick_add.clicked.connect(lambda ch, name=p_name: self.add_expense_for_person_name(name))
 
             a_lay.addWidget(btn_open)
-            a_lay.addWidget(btn_quick_add)
+            if self.user and self.user.has_permission('create'):
+                a_lay.addWidget(btn_quick_add)
             self.person_table.setCellWidget(row, 6, act_w)
 
         self.lbl_person_summary.setText(f"Toplam <b>{len(self.persons_cache)}</b> kişi / ortak  |  Genel Toplam Gider: <b style='color:{AppStyles.ORANGE};'>{tot_all_persons:,.2f} ₺</b>")
@@ -1740,6 +1867,9 @@ class CompanyExpensesPage(QWidget):
             self.open_add_dialog()
 
     def add_expense_for_person_name(self, person_name: str):
+        if not self.user or not self.user.has_permission('create'):
+            QMessageBox.warning(self, "Yetkisiz İşlem", "Yeni gider ekleme yetkiniz bulunmamaktadır.")
+            return
         prefill = {'person_name': person_name}
         dlg = CompanyExpenseDialog(self.user, expense=prefill, branch_id=self.branch_id, parent=self)
         dlg.is_edit = False
@@ -1769,7 +1899,8 @@ class CompanyExpensesPage(QWidget):
             end_date=end,
             person_name=person,
             category=cat,
-            search=search
+            search=search,
+            branch_id=self.branch_id,
         )
 
         self.exp_table.setRowCount(len(self.expenses_cache))
@@ -1887,8 +2018,10 @@ class CompanyExpensesPage(QWidget):
             btn_del.clicked.connect(lambda ch, e=exp: self.delete_expense(e))
 
             a_lay.addWidget(btn_view)
-            a_lay.addWidget(btn_edit)
-            a_lay.addWidget(btn_del)
+            if self.user and self.user.has_permission('edit'):
+                a_lay.addWidget(btn_edit)
+            if self.user and self.user.has_permission('delete'):
+                a_lay.addWidget(btn_del)
             self.exp_table.setCellWidget(row, 7, act_w)
 
         self.lbl_exp_summary.setText(f"Toplam <b>{len(self.expenses_cache)}</b> gider listelendi | Listelenen Tutar: <b style='color:{AppStyles.ORANGE};'>{tot_shown:,.2f} ₺</b>")
@@ -1921,8 +2054,12 @@ class CompanyExpensesPage(QWidget):
         self.delete_expense(self.expenses_cache[row])
 
     def open_detail_popup(self, exp: Dict):
-        full_exp = company_expense_service.get_expense(exp['id']) or exp
-        dlg = ExpenseDetailDialog(self.user, full_exp, parent=self)
+        full_exp = company_expense_service.get_expense(exp['id'], branch_id=self.branch_id)
+        if not full_exp:
+            QMessageBox.warning(self, "Kayıt Bulunamadı", "Bu gider kaydına erişilemiyor veya başka bir şubeye ait.")
+            self.load_data()
+            return
+        dlg = ExpenseDetailDialog(self.user, full_exp, branch_id=self.branch_id, parent=self)
         dlg.exec_()
         if dlg.is_deleted or dlg.is_updated:
             self.load_data()
@@ -1930,20 +2067,33 @@ class CompanyExpensesPage(QWidget):
     # ==================== DİALOGLAR & AKSİYONLAR ====================
 
     def open_add_dialog(self):
+        if not self.user or not self.user.has_permission('create'):
+            QMessageBox.warning(self, "Yetkisiz İşlem", "Yeni gider ekleme yetkiniz bulunmamaktadır.")
+            return
         dlg = CompanyExpenseDialog(self.user, branch_id=self.branch_id, parent=self)
         if dlg.exec_() == QDialog.Accepted:
             self.load_data()
 
     def open_edit_dialog(self, exp: Dict):
-        full_exp = company_expense_service.get_expense(exp['id']) or exp
+        if not self.user or not self.user.has_permission('edit'):
+            QMessageBox.warning(self, "Yetkisiz İşlem", "Gider kaydı düzenleme yetkiniz bulunmamaktadır.")
+            return
+        full_exp = company_expense_service.get_expense(exp['id'], branch_id=self.branch_id)
+        if not full_exp:
+            QMessageBox.warning(self, "Kayıt Bulunamadı", "Bu gider kaydına erişilemiyor veya başka bir şubeye ait.")
+            self.load_data()
+            return
         dlg = CompanyExpenseDialog(self.user, expense=full_exp, branch_id=self.branch_id, parent=self)
         if dlg.exec_() == QDialog.Accepted:
             self.load_data()
 
     def delete_expense(self, exp: Dict):
-        p_name = exp.get('person_name', 'Ortak')
+        if not self.user or not self.user.has_permission('delete'):
+            QMessageBox.warning(self, "Yetkisiz İşlem", "Gider kaydı silme yetkiniz bulunmamaktadır.")
+            return
+        p_name = _safe_html(exp.get('person_name', 'Ortak'))
         amt = float(exp.get('amount', 0.0))
-        dest = exp.get('location_destination') or 'Harcama'
+        dest = _safe_html(exp.get('location_destination') or 'Harcama')
 
         reply = QMessageBox.question(
             self,
@@ -1955,7 +2105,11 @@ class CompanyExpensesPage(QWidget):
             QMessageBox.No
         )
         if reply == QMessageBox.Yes:
-            success, msg = company_expense_service.delete_expense(exp['id'], user_id=getattr(self.user, 'id', None))
+            success, msg = company_expense_service.delete_expense(
+                exp['id'],
+                user_id=getattr(self.user, 'id', None),
+                branch_id=self.branch_id,
+            )
             if success:
                 QMessageBox.information(self, "Başarılı", msg)
                 self.load_data()
@@ -1974,8 +2128,9 @@ class CompanyExpensesPage(QWidget):
             QMessageBox.information(self, "Bilgi", "Dışa aktarılacak kişi özeti bulunamadı.")
             return
 
+        prefix = f"{_safe_filename_part(self.branch_name)}_" if self.branch_name else ""
         file_path, _ = QFileDialog.getSaveFileName(
-            self, "Excel Olarak Kaydet", f"Ortaklar_Toplam_Giderler_{datetime.now().strftime('%Y%m%d')}.xlsx", "Excel Dosyaları (*.xlsx)"
+            self, "Excel Olarak Kaydet", f"{prefix}Ortaklar_Toplam_Giderler_{datetime.now().strftime('%Y%m%d')}.xlsx", "Excel Dosyaları (*.xlsx)"
         )
         if not file_path:
             return
@@ -1984,7 +2139,7 @@ class CompanyExpensesPage(QWidget):
             data = []
             for p in self.persons_cache:
                 data.append({
-                    "Kişi / Ortak": p.get('person_name'),
+                    "Kişi / Ortak": _sanitize_excel_cell(p.get('person_name')),
                     "İşlem Sayısı": int(p.get('expense_count') or 0),
                     "Son İşlem Tarihi": str(p.get('last_expense_date') or ""),
                     "Özel / Şahsi (₺)": float(p.get('personal_amount') or 0.0),
@@ -2003,8 +2158,9 @@ class CompanyExpensesPage(QWidget):
             QMessageBox.information(self, "Bilgi", "Dışa aktarılacak harcama kaydı bulunamadı.")
             return
 
+        prefix = f"{_safe_filename_part(self.branch_name)}_" if self.branch_name else ""
         file_path, _ = QFileDialog.getSaveFileName(
-            self, "Excel Olarak Kaydet", f"Sirket_Ortak_Giderleri_{datetime.now().strftime('%Y%m%d')}.xlsx", "Excel Dosyaları (*.xlsx)"
+            self, "Excel Olarak Kaydet", f"{prefix}Sirket_Ortak_Giderleri_{datetime.now().strftime('%Y%m%d')}.xlsx", "Excel Dosyaları (*.xlsx)"
         )
         if not file_path:
             return
@@ -2014,14 +2170,14 @@ class CompanyExpensesPage(QWidget):
             for e in self.expenses_cache:
                 data.append({
                     "Tarih": str(e.get('expense_date')),
-                    "Kişi / Ortak": e.get('person_name'),
+                    "Kişi / Ortak": _sanitize_excel_cell(e.get('person_name')),
                     "Tutar (₺)": float(e.get('amount') or 0.0),
-                    "Harcama Yeri": e.get('location_destination') or "",
-                    "Kategori": e.get('category') or "",
-                    "Ödeme Şekli": e.get('payment_method') or "",
-                    "Belge No": e.get('document_no') or "",
-                    "Açıklama": e.get('description') or "",
-                    "Kaydeden": e.get('created_by_name') or ""
+                    "Harcama Yeri": _sanitize_excel_cell(e.get('location_destination') or ""),
+                    "Kategori": _sanitize_excel_cell(e.get('category') or ""),
+                    "Ödeme Şekli": _sanitize_excel_cell(e.get('payment_method') or ""),
+                    "Belge No": _sanitize_excel_cell(e.get('document_no') or ""),
+                    "Açıklama": _sanitize_excel_cell(e.get('description') or ""),
+                    "Kaydeden": _sanitize_excel_cell(e.get('created_by_name') or "")
                 })
             df = pd.DataFrame(data)
             df.to_excel(file_path, index=False)

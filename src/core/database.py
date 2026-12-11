@@ -115,23 +115,33 @@ class Database:
             pool_size = config.get('performance.connection_pool', 5)
 
             sslmode = db_config.get('sslmode', os.environ.get('DB_SSLMODE', 'prefer'))
+            db_host = os.getenv('DB_HOST', db_config.get('host', 'localhost'))
+            db_port = int(os.getenv('DB_PORT', db_config.get('port', 5432)))
             conn_kwargs = {
                 'minconn': 1,
     		'maxconn': pool_size,
-    		'host': os.getenv('DB_HOST', db_config.get('host', 'localhost')),
-    		'port': int(os.getenv('DB_PORT', db_config.get('port', 5432))),
+    		'host': db_host,
+    		'port': db_port,
     		'database': os.getenv('DB_NAME', db_config.get('database', 'accounting_db')),
     		'user': os.getenv('DB_USER', db_config.get('user', 'postgres')),
     		'password': os.getenv('DB_PASSWORD', db_config.get('password', '')),
+                'connect_timeout': int(os.getenv('DB_CONNECT_TIMEOUT', '5')),
             }
             if sslmode:
                 conn_kwargs['sslmode'] = sslmode
 
+            self._db_host = db_host
+            self._db_port = db_port
+
             # ThreadedConnectionPool: Çoklu thread'de güvenli
             self._pool = ThreadedConnectionPool(**conn_kwargs)
-            logger.info(f"✅ Veritabanı bağlantı havuzu başlatıldı (maxconn={pool_size})")
+            logger.info(f"✅ Veritabanı bağlantı havuzu başlatıldı ({db_host}:{db_port}, maxconn={pool_size})")
         except Exception as e:
-            logger.error(f"❌ Veritabanı bağlantı hatası: {e}")
+            err_msg = str(e)
+            if "100." in str(conn_kwargs.get('host', '')) and ("timed out" in err_msg.lower() or "10060" in err_msg):
+                logger.error(f"❌ Veritabanı bağlantı zaman aşımı: Tailscale VPN kapalı olabilir! ({e})")
+            else:
+                logger.error(f"❌ Veritabanı bağlantı hatası: {e}")
             raise
 
     @contextmanager

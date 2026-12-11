@@ -137,8 +137,11 @@ def create_ari_firin_package() -> Path:
         except Exception as e:
             print(f"   AriFirin.exe kopyalama notu: {e}")
 
-    # 2. config.json kopyala
+    # 2. config.json ve version.txt kopyala
     shutil.copy2(CONFIG_JSON, package_dir / "config.json")
+    version_file = PROJECT_ROOT / "version.txt"
+    if version_file.exists():
+        shutil.copy2(version_file, package_dir / "version.txt")
 
     # 3. resources klasörünü kopyala (İkonlar ve stiller dahil)
     if RESOURCES_DIR.exists():
@@ -213,7 +216,8 @@ Teknik Destek: Arı Fırın Bilişim
 """)
 
     # 6. ZIP Arşivi Haline Getir
-    zip_path = DIST_DIR / "AriFirin_Musteri_Dagitim_Paketi_v1.0.0.zip"
+    ver = (PROJECT_ROOT / "version.txt").read_text(encoding="utf-8").strip() if (PROJECT_ROOT / "version.txt").exists() else "1.0.7"
+    zip_path = DIST_DIR / f"AriFirin_Musteri_Dagitim_Paketi_v{ver}.zip"
     print(f"📦 Arı Fırın ZIP arşivi sıkıştırılıyor: {zip_path.name}")
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
         for root, dirs, files in os.walk(package_dir):
@@ -222,8 +226,19 @@ Teknik Destek: Arı Fırın Bilişim
                 arcname = file_p.relative_to(package_dir)
                 zipf.write(file_p, arcname)
 
+    # 7. OTA Güncelleme Paketi Üret (AriFirin_v{ver}.zip)
+    ota_zip_path = DIST_DIR / f"AriFirin_v{ver}.zip"
+    print(f"📦 OTA Güncelleme Paketi üretiliyor: {ota_zip_path.name}")
+    with zipfile.ZipFile(ota_zip_path, "w", zipfile.ZIP_DEFLATED) as ota_zipf:
+        for root, dirs, files in os.walk(package_dir):
+            for file in files:
+                file_p = Path(root) / file
+                arcname = file_p.relative_to(package_dir)
+                ota_zipf.write(file_p, arcname)
+
     zip_size_mb = zip_path.stat().st_size / (1024 * 1024)
     print(f"✅ Arı Fırın Dağıtım Paketi Hazırlandı: {zip_path} ({zip_size_mb:.2f} MB)")
+    print(f"✅ OTA Güncelleme Paketi Hazırlandı: {ota_zip_path} ({zip_size_mb:.2f} MB)")
     return zip_path
 
 

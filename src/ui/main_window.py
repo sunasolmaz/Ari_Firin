@@ -77,6 +77,14 @@ class MainWindow(QMainWindow):
 
     def __init__(self, user: User, branch_id: int, initial_page: str = "dashboard", initial_filter: str = None):
         super().__init__()
+        if not user or not getattr(user, 'id', None):
+            raise PermissionError("Oturum açmış geçerli bir kullanıcı bulunamadı.")
+        if not user.has_permission('branch_switch') and getattr(user, 'branch_id', None) not in (None, branch_id):
+            logger.warning(
+                f"🚨 YETKİSİZ ŞUBE ERİŞİMİ ENGELLENDİ: Kullanıcı='{user.username}', "
+                f"AtananŞube={user.branch_id}, HedefŞube={branch_id}"
+            )
+            raise PermissionError("Bu şubeye erişim yetkiniz bulunmamaktadır!")
         self.user = user
         self.branch_id = branch_id
 
@@ -309,6 +317,7 @@ class MainWindow(QMainWindow):
 
         # ==================== MENÜ ÖĞELERİ ====================
         is_bakery = bool(branch and ("imalat" in (branch.name or "").lower() or getattr(branch, 'branch_type', '') == 'bakery'))
+        is_orion = bool(branch and not is_bakery and branch.is_orion())
         if is_bakery:
             menu_items = [
                 ("🏭", "Üretim & Dağıtım Hub'ı", "production_hub"),
@@ -332,9 +341,13 @@ class MainWindow(QMainWindow):
                 ("🏦", "Kasa & Banka", "bank"),
                 ("👥", "Cari Hesaplar", "people"),
                 ("💰", "Ödeme Planları & Personel", "payment_plans"),
+            ]
+            if is_orion:
+                menu_items.append(("💼", "Şirket & Ortak Giderleri", "company_expenses"))
+            menu_items.extend([
                 ("📈", "Gelişmiş Raporlar", "reports"),
                 ("⚙️", "Ayarlar", "settings"),
-            ]
+            ])
 
         for icon, text, key in menu_items:
             btn = SidebarButton(icon, text)
@@ -561,6 +574,13 @@ class MainWindow(QMainWindow):
             return WarehousePage(self.user, self)
 
         if page_key == "company_expenses":
+            branch = Branch.get_by_id(self.branch_id)
+            if not branch or not branch.is_orion():
+                logger.warning(
+                    f"🚨 YETKİSİZ ŞUBE MODÜLÜ ERİŞİMİ ENGELLENDİ: "
+                    f"Kullanıcı='{getattr(self.user, 'username', 'anon')}', ŞubeID={self.branch_id}"
+                )
+                raise PermissionError("Şirket & Ortak Giderleri alanı yalnızca Orion şubesi için aktiftir!")
             from .pages.company_expenses_page import CompanyExpensesPage
             return CompanyExpensesPage(self.user, self.branch_id, self)
 
