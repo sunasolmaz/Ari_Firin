@@ -94,41 +94,64 @@ class UpdaterService:
                 # Güncel sürümü dinamik olarak yeniden oku
                 self.current_version = get_version()
 
-                # 1. Öncelikli olarak merkezi REST API endpoint'ini sorgula (:8000)
-                api_url = f"{self.server_url}/api/v1/projects/{self.project_id}/version"
                 latest_ver = None
                 download_url = None
                 notes = "Hata düzeltmeleri ve performans iyileştirmeleri."
                 force = False
 
-                try:
-                    r = requests.get(api_url, timeout=5)
-                    if r.status_code == 200:
-                        data = r.json()
-                        latest_ver = str(data.get("latest_version", "")).strip()
-                        raw_dl = data.get("download_url", "")
-                        if raw_dl.startswith("http"):
-                            download_url = raw_dl
-                        else:
-                            download_url = f"{self.server_url}{raw_dl}"
-                        notes = data.get("release_notes", notes)
-                        force = bool(data.get("force_update", False))
-                except Exception as api_err:
-                    logger.debug(f"Merkezi API'den sürüm çekilemedi, alternatif deneniyor: {api_err}")
+                # 1. Öncelikli olarak port 8001 statik güncelleme sunucusunu kontrol et (version.txt)
+                cfg_url = config.get("update.url", "").strip()
+                static_url = cfg_url
+                if not static_url or ":8001" not in static_url:
+                    host = urlparse(static_url or self.server_url).hostname
+                    if host:
+                        static_url = f"http://{host}:8001/version.txt"
 
-                # 2. Eğer API'den alınamadıysa config.json içindeki url alanına bak
-                if not latest_ver:
-                    version_url = config.get("update.url", "")
-                    if version_url:
-                        r = requests.get(version_url, timeout=5)
+                if static_url:
+                    try:
+                        r = requests.get(static_url, timeout=5)
                         if r.status_code == 200:
-                            latest_ver = r.text.strip()
-                            download_url = config.get("update.download_url", "")
-                            if download_url and re.search(r'v\d+\.\d+\.\d+', download_url):
-                                download_url = re.sub(r'v\d+\.\d+\.\d+', f'v{latest_ver}', download_url)
-                            elif not download_url:
-                                base_url = version_url.rsplit('/', 1)[0]
-                                download_url = f"{base_url}/AriFirin_v{latest_ver}.zip"
+                            cand_ver = r.text.strip()
+                            if cand_ver and not cand_ver.startswith("{") and any(c.isdigit() for c in cand_ver):
+                                latest_ver = cand_ver
+                                raw_dl = config.get("update.download_url", "").strip()
+                                if raw_dl and ":8001" in raw_dl and re.search(r'v\d+\.\d+\.\d+', raw_dl):
+                                    download_url = re.sub(r'v\d+\.\d+\.\d+', f'v{latest_ver}', raw_dl)
+                                else:
+                                    base_url = static_url.rsplit('/', 1)[0]
+                                    download_url = f"{base_url}/AriFirin_v{latest_ver}.zip"
+                    except Exception as static_err:
+                        logger.debug(f"8001 sürüm sunucusuna ulaşılamadı, merkezi API deneniyor: {static_err}")
+
+                # 2. Eğer 8001'den alınamadıysa merkezi REST API endpoint'ini sorgula (:8000)
+                if not latest_ver:
+                    api_url = f"{self.server_url}/api/v1/projects/{self.project_id}/version"
+                    try:
+                        r = requests.get(api_url, timeout=5)
+                        if r.status_code == 200:
+                            data = r.json()
+                            latest_ver = str(data.get("latest_version", "")).strip()
+                            raw_dl = data.get("download_url", "")
+                            if raw_dl.startswith("http"):
+                                download_url = raw_dl
+                            else:
+                                download_url = f"{self.server_url}{raw_dl}"
+                            notes = data.get("release_notes", notes)
+                            force = bool(data.get("force_update", False))
+                    except Exception as api_err:
+                        logger.debug(f"Merkezi API'den sürüm çekilemedi, alternatif deneniyor: {api_err}")
+
+                # 3. Hâlâ alınamadıysa config.json içindeki özel url alanına bak
+                if not latest_ver and cfg_url and cfg_url != static_url:
+                    r = requests.get(cfg_url, timeout=5)
+                    if r.status_code == 200:
+                        latest_ver = r.text.strip()
+                        download_url = config.get("update.download_url", "")
+                        if download_url and re.search(r'v\d+\.\d+\.\d+', download_url):
+                            download_url = re.sub(r'v\d+\.\d+\.\d+', f'v{latest_ver}', download_url)
+                        elif not download_url:
+                            base_url = cfg_url.rsplit('/', 1)[0]
+                            download_url = f"{base_url}/AriFirin_v{latest_ver}.zip"
 
                 if not latest_ver:
                     logger.warning("⚠️ Sunucudan sürüm bilgisi alınamadı.")
