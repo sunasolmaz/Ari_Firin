@@ -43,7 +43,7 @@ class Config:
             },
             "application": {
                 "name": "Arı Fırın",
-                "version": "1.0.7",
+                "version": "1.0.8",
                 "theme": "professional",
                 "language": "tr",
                 "auto_backup": True,

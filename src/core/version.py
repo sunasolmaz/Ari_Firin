@@ -104,8 +104,8 @@ def _detect_version() -> str:
     if env_ver:
         candidates.append(env_ver)
 
-    # 5. Hardcoded derleme taban sürümü (bu kod derlenirken v1.0.7 idi, asla bundan eski olamaz)
-    HARDCODED_FALLBACK = "1.0.7"
+    # 5. Hardcoded derleme taban sürümü (bu kod derlenirken v1.0.8 idi, asla bundan eski olamaz)
+    HARDCODED_FALLBACK = "1.0.8"
     candidates.append(HARDCODED_FALLBACK)
 
     # Tüm bulunan sürümler arasından en yüksek geçerli olanı seç

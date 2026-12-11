@@ -119,6 +119,8 @@ def create_ari_firin_package() -> Path:
     print("\n📦 1. Arı Fırın Müşteri Dağıtım Paketi Üretiliyor...")
 
     package_dir = DIST_DIR / "AriFirin_Kurulum_Paketi"
+    if package_dir.exists():
+        shutil.rmtree(package_dir, ignore_errors=True)
     package_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Ana EXE veya onedir klasörünü kopyala
@@ -227,6 +229,7 @@ Teknik Destek: Arı Fırın Bilişim
                 zipf.write(file_p, arcname)
 
     # 7. OTA Güncelleme Paketi Üret (AriFirin_v{ver}.zip)
+    # NOT: config.json ve .env OTA paketine konulmaz ki şubelerin lisans anahtarı/yerel ayarları ezilmesin!
     ota_zip_path = DIST_DIR / f"AriFirin_v{ver}.zip"
     print(f"📦 OTA Güncelleme Paketi üretiliyor: {ota_zip_path.name}")
     with zipfile.ZipFile(ota_zip_path, "w", zipfile.ZIP_DEFLATED) as ota_zipf:
@@ -234,6 +237,8 @@ Teknik Destek: Arı Fırın Bilişim
             for file in files:
                 file_p = Path(root) / file
                 arcname = file_p.relative_to(package_dir)
+                if str(arcname).lower() in ("config.json", ".env"):
+                    continue
                 ota_zipf.write(file_p, arcname)
 
     zip_size_mb = zip_path.stat().st_size / (1024 * 1024)
